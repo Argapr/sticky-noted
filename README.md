@@ -30,6 +30,29 @@ Build rilis:
 npm run tauri build
 ```
 
+### Preview di browser (tanpa Rust)
+
+Kalau Build Tools belum terpasang, UI-nya masih bisa dilihat di browser biasa:
+
+```bash
+npm run dev
+```
+
+Lalu buka <http://localhost:1420>. [`src/dev-mock.ts`](src/dev-mock.ts) men-stub
+`__TAURI_INTERNALS__` sehingga `getCurrentWindow()` dan `invoke()` bekerja tanpa Rust.
+Mock ini di belakang guard `import.meta.env.DEV` dan **tidak ikut ke bundle produksi**
+(sudah diverifikasi: `npm run build` menghasilkan dist tanpa jejak mock).
+
+- Manager tampil di `/`; klik **+ Catatan Baru** membuka note sebagai popup browser
+  di `/?window=note-<id>`.
+- Note disimpan di `localStorage` **hanya oleh mock ini**, karena popup adalah konteks JS
+  terpisah. Kode aplikasi tidak pernah menyentuh `localStorage`.
+- Reset data preview: `localStorage.removeItem("sticky-notes-dev-mock")`.
+
+Yang **tidak** bisa dinilai lewat preview browser: transparansi window, always-on-top,
+tray icon, hotkey global, drag region, dan persistensi ke `notes.json`. Semua itu hanya
+ada di `npm run tauri dev`.
+
 ## Arsitektur
 
 - **Satu note = satu `WebviewWindow`.** Semua window memuat `index.html` yang sama;
