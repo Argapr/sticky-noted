@@ -1,0 +1,205 @@
+:root {
+  font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Inter, Avenir,
+    Helvetica, Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  color: #2c2c2c;
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  /* Note windows are transparent; each view paints its own background. */
+  background: transparent;
+  overflow: hidden;
+}
+
+/* ---------------------------------------------------------------- note */
+
+.note {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+}
+
+.note--loading {
+  background: transparent;
+  box-shadow: none;
+}
+
+.note__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 6px;
+  cursor: grab;
+  user-select: none;
+}
+
+.note__bar:active {
+  cursor: grabbing;
+}
+
+.note__close {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.08);
+  color: #444;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.note__close:hover {
+  background: #e5534b;
+  color: #fff;
+}
+
+.note__text {
+  flex: 1 1 auto;
+  width: 100%;
+  padding: 10px 12px 14px;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1.55;
+}
+
+.note__text::placeholder {
+  color: rgba(0, 0, 0, 0.3);
+}
+
+/* ------------------------------------------------------------ swatches */
+
+.swatches {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.swatch {
+  width: 13px;
+  height: 13px;
+  padding: 0;
+  border: 1px solid rgba(0, 0, 0, 0.18);
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.swatch:hover {
+  transform: scale(1.15);
+}
+
+.swatch--active {
+  border-color: rgba(0, 0, 0, 0.6);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.8) inset;
+}
+
+/* ------------------------------------------------------------- manager */
+
+.manager {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 100%;
+  padding: 20px;
+  background: #fafafa;
+  text-align: center;
+}
+
+.manager__title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.manager__count {
+  margin: 0;
+  color: #666;
+}
+
+.manager__count strong {
+  font-size: 22px;
+  color: #2c2c2c;
+}
+
+.manager__add {
+  padding: 9px 18px;
+  border: none;
+  border-radius: 8px;
+  background: #2c2c2c;
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.manager__add:hover:not(:disabled) {
+  background: #444;
+}
+
+.manager__add:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.manager__error {
+  margin: 0;
+  color: #c0392b;
+  font-size: 12px;
+}
+
+.manager__hint {
+  margin: 0;
+  color: #999;
+  font-size: 12px;
+}
+
+@media (prefers-color-scheme: dark) {
+  .manager {
+    background: #1f1f1f;
+  }
+
+  .manager__title,
+  .manager__count strong {
+    color: #f0f0f0;
+  }
+
+  .manager__count {
+    color: #b0b0b0;
+  }
+
+  .manager__add {
+    background: #f0f0f0;
+    color: #1f1f1f;
+  }
+
+  .manager__add:hover:not(:disabled) {
+    background: #fff;
+  }
+}
