@@ -70,6 +70,7 @@ fn spawn_note_window(app: &AppHandle, note: &Note) -> Result<(), String> {
         .build()
         .map_err(|e| e.to_string())?;
 
+    eprintln!("[diag] spawned note window label={label}");
     Ok(())
 }
 
@@ -103,10 +104,15 @@ fn create_note(app: AppHandle) -> Result<String, String> {
 
 #[tauri::command]
 fn get_note(app: AppHandle, id: String) -> Option<Note> {
-    load_notes(&app)
-        .ok()?
-        .into_iter()
-        .find(|note| note.id == id)
+    eprintln!("[diag] get_note called id={id}");
+    let loaded = load_notes(&app);
+    match &loaded {
+        Ok(notes) => eprintln!("[diag] load_notes ok, {} notes", notes.len()),
+        Err(err) => eprintln!("[diag] load_notes FAILED: {err}"),
+    }
+    let found = loaded.ok()?.into_iter().find(|note| note.id == id);
+    eprintln!("[diag] get_note -> found={}", found.is_some());
+    found
 }
 
 #[tauri::command]

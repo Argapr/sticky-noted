@@ -41,6 +41,16 @@ body {
   box-shadow: none;
 }
 
+.note__error {
+  margin: 0;
+  padding: 10px 12px;
+  background: #ffe3e0;
+  color: #7a1f18;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .note__bar {
   display: flex;
   align-items: center;

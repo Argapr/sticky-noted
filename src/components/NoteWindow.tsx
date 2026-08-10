@@ -13,6 +13,7 @@ interface Props {
 function NoteWindow({ noteId }: Props) {
   const [note, setNote] = useState<Note | null>(null);
   const [content, setContent] = useState("");
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const contentTimer = useRef<number | null>(null);
   const geometryTimer = useRef<number | null>(null);
@@ -50,7 +51,10 @@ function NoteWindow({ noteId }: Props) {
         setContent(found.content);
         loaded.current = true;
       })
-      .catch((err) => console.error("get_note failed", err));
+      .catch((err) => {
+        console.error("get_note failed", err);
+        if (!cancelled) setLoadError(String(err));
+      });
 
     return () => {
       cancelled = true;
@@ -161,7 +165,12 @@ function NoteWindow({ noteId }: Props) {
   };
 
   if (!note) {
-    return <div className="note note--loading" data-tauri-drag-region />;
+    // A silent blank window is impossible to diagnose — say what went wrong.
+    return (
+      <div className="note note--loading" data-tauri-drag-region>
+        {loadError && <pre className="note__error">{loadError}</pre>}
+      </div>
+    );
   }
 
   const colors = noteColor(note.color);
