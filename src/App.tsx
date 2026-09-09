@@ -1,10 +1,11 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import Manager from "./components/Manager";
+import Rail from "./components/Rail";
 import NoteWindow from "./components/NoteWindow";
 import { NOTE_LABEL_PREFIX } from "./types";
 import "./App.css";
 
-// Every window loads this same index.html; the window label decides what renders.
+// Every window loads this same index.html; the window label decides what
+// renders: the edge rail, or one note card.
 const label = getCurrentWindow().label;
 
 function App() {
@@ -12,7 +13,7 @@ function App() {
     return <NoteWindow noteId={label.slice(NOTE_LABEL_PREFIX.length)} />;
   }
 
-  return <Manager />;
+  return <Rail />;
 }
 
 export default App;

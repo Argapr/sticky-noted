@@ -1,29 +1,81 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder,
+};
 use tauri_plugin_store::StoreExt;
 use uuid::Uuid;
 
 const STORE_FILE: &str = "notes.json";
 const NOTES_KEY: &str = "notes";
 
-const DEFAULT_COLOR: &str = "#FFF5A5";
-const DEFAULT_WIDTH: f64 = 280.0;
-const DEFAULT_HEIGHT: f64 = 280.0;
-const BASE_X: f64 = 160.0;
-const BASE_Y: f64 = 140.0;
-const CASCADE_STEP: f64 = 28.0;
+const RAIL_LABEL: &str = "rail";
+const NOTE_LABEL_PREFIX: &str = "note-";
+
+/// Rail window widths, logical pixels. Idle it is a sliver hugging the screen
+/// edge so the desktop underneath stays clickable; expanded it is wide enough
+/// for the tab strip plus the peek card. Must match `RAIL_IDLE_WIDTH` /
+/// `RAIL_EXPANDED_WIDTH` in `src/types.ts`.
+const RAIL_IDLE_WIDTH: f64 = 18.0;
+const RAIL_EXPANDED_WIDTH: f64 = 430.0;
+const RAIL_HEIGHT_RATIO: f64 = 0.72;
+const RAIL_MIN_HEIGHT: f64 = 320.0;
+
+const DEFAULT_COLOR: &str = "#FEEFA8";
+const DEFAULT_WIDTH: f64 = 320.0;
+const DEFAULT_HEIGHT: f64 = 330.0;
+const CASCADE_STEP: f64 = 26.0;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Note {
     pub id: String,
+    // `default` on every field the first release did not write keeps an
+    // existing notes.json loadable instead of failing to deserialize.
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
     pub content: String,
+    #[serde(default = "default_color")]
     pub color: String,
+    #[serde(default)]
+    pub done: bool,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
     pub x: f64,
+    #[serde(default)]
     pub y: f64,
+    #[serde(default = "default_width")]
     pub width: f64,
+    #[serde(default = "default_height")]
     pub height: f64,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+fn default_color() -> String {
+    DEFAULT_COLOR.to_string()
+}
+
+fn default_width() -> f64 {
+    DEFAULT_WIDTH
+}
+
+fn default_height() -> f64 {
+    DEFAULT_HEIGHT
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 /// The store is the single source of truth. Every command reads the full list,
@@ -42,18 +94,136 @@ fn save_notes(app: &AppHandle, notes: &[Note]) -> Result<(), String> {
     store.set(NOTES_KEY, value);
     store.save().map_err(|e| e.to_string())?;
 
-    // Lets the manager window keep its counter in sync without polling.
-    let _ = app.emit("notes-changed", notes.len());
+    // The rail redraws its tabs from this payload, so it never has to poll.
+    let _ = app.emit("notes-changed", notes);
     Ok(())
 }
 
 fn window_label(id: &str) -> String {
-    format!("note-{}", id)
+    format!("{}{}", NOTE_LABEL_PREFIX, id)
+}
+
+/* ------------------------------------------------------------------- rail */
+
+/// Where the rail sits on the primary monitor, in logical pixels. `right` is
+/// the screen edge the rail stays glued to at every width.
+struct RailBounds {
+    right: f64,
+    y: f64,
+    height: f64,
+}
+
+fn rail_bounds(app: &AppHandle) -> RailBounds {
+    let fallback = RailBounds {
+        right: 1280.0,
+        y: 100.0,
+        height: RAIL_MIN_HEIGHT,
+    };
+
+    let Ok(Some(monitor)) = app.primary_monitor() else {
+        return fallback;
+    };
+
+    let scale = monitor.scale_factor();
+    // The work area already excludes the taskbar / dock, so the rail never
+    // ends up drawing over it.
+    let area = monitor.work_area();
+    let size: LogicalSize<f64> = area.size.to_logical(scale);
+    let position: LogicalPosition<f64> = area.position.to_logical(scale);
+
+    // Centred vertically in the usable area.
+    let height = (size.height * RAIL_HEIGHT_RATIO).max(RAIL_MIN_HEIGHT);
+    let height = height.min(size.height);
+
+    RailBounds {
+        right: position.x + size.width,
+        y: position.y + (size.height - height) / 2.0,
+        height,
+    }
+}
+
+fn spawn_rail(app: &AppHandle) -> Result<(), String> {
+    if app.get_webview_window(RAIL_LABEL).is_some() {
+        return Ok(());
+    }
+
+    let bounds = rail_bounds(app);
+
+    WebviewWindowBuilder::new(app, RAIL_LABEL, WebviewUrl::App("index.html".into()))
+        .title("Sticky Notes")
+        .inner_size(RAIL_IDLE_WIDTH, bounds.height)
+        .position(bounds.right - RAIL_IDLE_WIDTH, bounds.y)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .resizable(false)
+        .skip_taskbar(true)
+        // Hovering the rail must not pull focus away from whatever the user is
+        // typing in; only clicking a tab, which opens a note, should.
+        .focused(false)
+        .accept_first_mouse(true)
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    Ok(())
+}
+
+/// Grow the rail window only while the pointer is on it. A permanently wide
+/// transparent window would swallow clicks meant for the desktop below.
+#[tauri::command]
+fn set_rail_expanded(app: AppHandle, expanded: bool) -> Result<(), String> {
+    let Some(window) = app.get_webview_window(RAIL_LABEL) else {
+        return Ok(());
+    };
+
+    let width = if expanded {
+        RAIL_EXPANDED_WIDTH
+    } else {
+        RAIL_IDLE_WIDTH
+    };
+    let bounds = rail_bounds(&app);
+
+    // Move before resizing so the visible strip never drifts off the edge.
+    window
+        .set_position(LogicalPosition::new(bounds.right - width, bounds.y))
+        .map_err(|e| e.to_string())?;
+    window
+        .set_size(LogicalSize::new(width, bounds.height))
+        .map_err(|e| e.to_string())?;
+
+    Ok(())
+}
+
+#[tauri::command]
+fn show_rail(app: AppHandle) -> Result<(), String> {
+    spawn_rail(&app)?;
+    if let Some(window) = app.get_webview_window(RAIL_LABEL) {
+        window.show().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/* ------------------------------------------------------------ note window */
+
+/// Cascade new notes just left of the rail so they never land exactly on top
+/// of each other.
+fn next_position(app: &AppHandle, index: usize) -> (f64, f64) {
+    let bounds = rail_bounds(app);
+    let step = (index % 8) as f64 * CASCADE_STEP;
+    let x = bounds.right - RAIL_EXPANDED_WIDTH - DEFAULT_WIDTH + step;
+    let y = bounds.y + step;
+    (x.max(40.0), y.max(40.0))
 }
 
 fn spawn_note_window(app: &AppHandle, note: &Note) -> Result<(), String> {
     let label = window_label(&note.id);
-    if app.get_webview_window(&label).is_some() {
+
+    // Already open: just bring it forward.
+    if let Some(window) = app.get_webview_window(&label) {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
         return Ok(());
     }
 
@@ -61,10 +231,11 @@ fn spawn_note_window(app: &AppHandle, note: &Note) -> Result<(), String> {
         .title("Sticky Note")
         .inner_size(note.width, note.height)
         .position(note.x, note.y)
-        .min_inner_size(180.0, 160.0)
+        .min_inner_size(240.0, 220.0)
         .decorations(false)
-        .always_on_top(true)
         .transparent(true)
+        .shadow(false)
+        .always_on_top(note.pinned)
         .resizable(true)
         .skip_taskbar(true)
         .build()
@@ -73,41 +244,7 @@ fn spawn_note_window(app: &AppHandle, note: &Note) -> Result<(), String> {
     Ok(())
 }
 
-/// Cascade new notes so they never land exactly on top of each other.
-fn next_position(index: usize) -> (f64, f64) {
-    let step = (index % 10) as f64 * CASCADE_STEP;
-    (BASE_X + step, BASE_Y + step)
-}
-
-#[tauri::command]
-fn create_note(app: AppHandle) -> Result<String, String> {
-    let mut notes = load_notes(&app)?;
-    let (x, y) = next_position(notes.len());
-
-    let note = Note {
-        id: Uuid::new_v4().to_string(),
-        content: String::new(),
-        color: DEFAULT_COLOR.to_string(),
-        x,
-        y,
-        width: DEFAULT_WIDTH,
-        height: DEFAULT_HEIGHT,
-    };
-
-    notes.push(note.clone());
-    save_notes(&app, &notes)?;
-    spawn_note_window(&app, &note)?;
-
-    Ok(note.id)
-}
-
-#[tauri::command]
-fn get_note(app: AppHandle, id: String) -> Option<Note> {
-    load_notes(&app)
-        .ok()?
-        .into_iter()
-        .find(|note| note.id == id)
-}
+/* --------------------------------------------------------------- commands */
 
 #[tauri::command]
 fn list_notes(app: AppHandle) -> Result<Vec<Note>, String> {
@@ -115,25 +252,109 @@ fn list_notes(app: AppHandle) -> Result<Vec<Note>, String> {
 }
 
 #[tauri::command]
-fn update_note(app: AppHandle, id: String, content: String) -> Result<(), String> {
+fn get_note(app: AppHandle, id: String) -> Option<Note> {
+    load_notes(&app).ok()?.into_iter().find(|note| note.id == id)
+}
+
+#[tauri::command]
+fn create_note(app: AppHandle) -> Result<Note, String> {
+    let mut notes = load_notes(&app)?;
+    let (x, y) = next_position(&app, notes.len());
+    let now = now_ms();
+
+    let note = Note {
+        id: Uuid::new_v4().to_string(),
+        title: String::new(),
+        content: String::new(),
+        color: DEFAULT_COLOR.to_string(),
+        done: false,
+        pinned: false,
+        x,
+        y,
+        width: DEFAULT_WIDTH,
+        height: DEFAULT_HEIGHT,
+        created_at: now,
+        updated_at: now,
+    };
+
+    notes.push(note.clone());
+    save_notes(&app, &notes)?;
+    spawn_note_window(&app, &note)?;
+
+    Ok(note)
+}
+
+#[tauri::command]
+fn open_note(app: AppHandle, id: String) -> Result<(), String> {
+    let notes = load_notes(&app)?;
+    let note = notes
+        .iter()
+        .find(|note| note.id == id)
+        .ok_or_else(|| format!("note {} not found", id))?;
+
+    spawn_note_window(&app, note)
+}
+
+#[tauri::command]
+fn save_note(app: AppHandle, id: String, title: String, content: String) -> Result<i64, String> {
     let mut notes = load_notes(&app)?;
     let note = notes
         .iter_mut()
         .find(|note| note.id == id)
         .ok_or_else(|| format!("note {} not found", id))?;
+
+    note.title = title;
     note.content = content;
+    note.updated_at = now_ms();
+    let saved_at = note.updated_at;
+
+    save_notes(&app, &notes)?;
+    Ok(saved_at)
+}
+
+#[tauri::command]
+fn set_note_color(app: AppHandle, id: String, color: String) -> Result<(), String> {
+    let mut notes = load_notes(&app)?;
+    let note = notes
+        .iter_mut()
+        .find(|note| note.id == id)
+        .ok_or_else(|| format!("note {} not found", id))?;
+
+    note.color = color;
+    note.updated_at = now_ms();
+    save_notes(&app, &notes)
+}
+
+/// "Mark complete" keeps the note; the rail just renders it as finished.
+#[tauri::command]
+fn set_note_done(app: AppHandle, id: String, done: bool) -> Result<(), String> {
+    let mut notes = load_notes(&app)?;
+    let note = notes
+        .iter_mut()
+        .find(|note| note.id == id)
+        .ok_or_else(|| format!("note {} not found", id))?;
+
+    note.done = done;
+    note.updated_at = now_ms();
     save_notes(&app, &notes)
 }
 
 #[tauri::command]
-fn update_note_color(app: AppHandle, id: String, color: String) -> Result<(), String> {
+fn set_note_pinned(app: AppHandle, id: String, pinned: bool) -> Result<(), String> {
     let mut notes = load_notes(&app)?;
     let note = notes
         .iter_mut()
         .find(|note| note.id == id)
         .ok_or_else(|| format!("note {} not found", id))?;
-    note.color = color;
-    save_notes(&app, &notes)
+
+    note.pinned = pinned;
+    save_notes(&app, &notes)?;
+
+    if let Some(window) = app.get_webview_window(&window_label(&id)) {
+        window.set_always_on_top(pinned).map_err(|e| e.to_string())?;
+    }
+
+    Ok(())
 }
 
 #[tauri::command]
@@ -150,6 +371,7 @@ fn update_note_geometry(
         .iter_mut()
         .find(|note| note.id == id)
         .ok_or_else(|| format!("note {} not found", id))?;
+
     note.x = x;
     note.y = y;
     note.width = width;
@@ -157,8 +379,18 @@ fn update_note_geometry(
     save_notes(&app, &notes)
 }
 
+/// Close the window but keep the note — it stays reachable from the rail.
 #[tauri::command]
-fn close_note(app: AppHandle, id: String) -> Result<(), String> {
+fn close_note_window(app: AppHandle, id: String) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window(&window_label(&id)) {
+        window.close().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Permanent: drops the note from the store and closes its window.
+#[tauri::command]
+fn delete_note(app: AppHandle, id: String) -> Result<(), String> {
     let mut notes = load_notes(&app)?;
     notes.retain(|note| note.id != id);
     save_notes(&app, &notes)?;
@@ -170,10 +402,13 @@ fn close_note(app: AppHandle, id: String) -> Result<(), String> {
     Ok(())
 }
 
+/* ------------------------------------------------------------ tray & setup */
+
 fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let new_note = MenuItem::with_id(app, "new_note", "Catatan Baru", true, None::<&str>)?;
+    let rail_item = MenuItem::with_id(app, "show_rail", "Tampilkan Rail", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Keluar", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&new_note, &quit])?;
+    let menu = Menu::with_items(app, &[&new_note, &rail_item, &quit])?;
 
     TrayIconBuilder::with_id("main-tray")
         .icon(app.default_window_icon().unwrap().clone())
@@ -184,6 +419,11 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             "new_note" => {
                 if let Err(err) = create_note(app.clone()) {
                     eprintln!("failed to create note from tray: {err}");
+                }
+            }
+            "show_rail" => {
+                if let Err(err) = show_rail(app.clone()) {
+                    eprintln!("failed to show rail: {err}");
                 }
             }
             "quit" => app.exit(0),
@@ -229,17 +469,9 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
 
-            // Restore the previous session: one window per persisted note.
-            match load_notes(&handle) {
-                Ok(notes) => {
-                    for note in &notes {
-                        if let Err(err) = spawn_note_window(&handle, note) {
-                            eprintln!("failed to restore note {}: {err}", note.id);
-                        }
-                    }
-                }
-                Err(err) => eprintln!("failed to load notes: {err}"),
-            }
+            // The rail is the app's only permanent surface; note windows are
+            // opened on demand from it, not restored one-per-note at startup.
+            spawn_rail(&handle)?;
 
             build_tray(&handle)?;
 
@@ -249,13 +481,19 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            create_note,
-            get_note,
             list_notes,
-            update_note,
-            update_note_color,
+            get_note,
+            create_note,
+            open_note,
+            save_note,
+            set_note_color,
+            set_note_done,
+            set_note_pinned,
             update_note_geometry,
-            close_note
+            close_note_window,
+            delete_note,
+            set_rail_expanded,
+            show_rail
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

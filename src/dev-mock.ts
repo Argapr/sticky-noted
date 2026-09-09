@@ -6,9 +6,9 @@
  * never ships. Inside a real Tauri window `__TAURI_INTERNALS__` already exists
  * and this file is skipped.
  *
- * It fakes just enough of the IPC layer to render and click through the UI:
- *   - the window label comes from `?window=note-<id>` (default `main`)
- *   - each note "window" is a browser popup pointed at that query string
+ * It fakes just enough of the IPC layer to click through the UI:
+ *   - the window label comes from `?window=note-<id>` (default `rail`)
+ *   - each note window is a browser popup pointed at that query string
  *   - notes live in `localStorage` because popups are separate JS contexts and
  *     cannot share an in-memory array
  *
@@ -17,20 +17,71 @@
  * Rust, per the project's architecture rule.
  *
  * What the mock cannot reproduce: transparency, always-on-top, the tray icon,
- * the global hotkey, real window drag/resize, and persistence to disk.
+ * the global hotkey, real window drag/resize, and — most visibly — the rail
+ * window growing and shrinking on hover. In the browser the rail simply sits
+ * against the right edge of the viewport at full width.
  */
 
 import type { Note } from "./types";
 
 const STORAGE_KEY = "sticky-notes-dev-mock";
-const DEFAULT_COLOR = "#FFF5A5";
+const DEFAULT_COLOR = "#FEEFA8";
 
 /* ------------------------------------------------------------------ store */
+
+/**
+ * Sample notes for the very first browser preview. Without them the rail has
+ * nothing to show and the page looks empty, which says nothing about the
+ * design. Only seeded when the key is absent, so deleting every note in the
+ * preview leaves it genuinely empty instead of refilling itself.
+ */
+function seedNotes(): Note[] {
+  const now = Date.now();
+  const sample = (
+    title: string,
+    color: string,
+    content: string,
+    done = false,
+  ): Note => ({
+    id: crypto.randomUUID(),
+    title,
+    content,
+    color,
+    done,
+    pinned: false,
+    x: 180,
+    y: 140,
+    width: 320,
+    height: 330,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  return [
+    sample(
+      "office",
+      "#CFE4FF",
+      "- kirim laporan ke pak budi\n- follow up invoice\n- meeting jam 3",
+    ),
+    sample("groceries", "#C2EFD3", "kopi, telur, roti, minyak goreng"),
+    sample(
+      "hold my lid",
+      "#E4D8FB",
+      "- work on the clamp design\n- cek toleransi cetakan\n- print ulang prototipe",
+    ),
+    sample("side-project", "#FEEFA8", "rail dock buat sticky notes", true),
+  ];
+}
 
 function readNotes(): Note[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as Note[]) : [];
+    if (raw === null) {
+      const seeded = seedNotes();
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(seeded));
+      return seeded;
+    }
+    return JSON.parse(raw) as Note[];
   } catch {
     return [];
   }
@@ -38,7 +89,7 @@ function readNotes(): Note[] {
 
 function writeNotes(notes: Note[]): void {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(notes));
-  emitEvent("notes-changed", notes.length);
+  emitEvent("notes-changed", notes);
 }
 
 /* ----------------------------------------------------------- event plumbing */
@@ -56,17 +107,15 @@ function emitEvent(event: string, payload: unknown): void {
   }
 }
 
-// Keep every open popup's counter in sync when another window writes.
+// Keep every open popup in sync when another window writes.
 window.addEventListener("storage", (event) => {
-  if (event.key === STORAGE_KEY) {
-    emitEvent("notes-changed", readNotes().length);
-  }
+  if (event.key === STORAGE_KEY) emitEvent("notes-changed", readNotes());
 });
 
 /* ----------------------------------------------------------------- windows */
 
 const label =
-  new URLSearchParams(window.location.search).get("window") ?? "main";
+  new URLSearchParams(window.location.search).get("window") ?? "rail";
 
 function openNoteWindow(note: Note): void {
   window.open(
@@ -80,51 +129,85 @@ function openNoteWindow(note: Note): void {
 
 function handleCommand(cmd: string, args: Record<string, any>): unknown {
   const notes = readNotes();
+  const find = (id: string) => notes.find((note) => note.id === id);
 
   switch (cmd) {
+    case "list_notes":
+      return notes;
+
+    case "get_note":
+      return find(args.id) ?? null;
+
     case "create_note": {
-      const step = (notes.length % 10) * 28;
+      const now = Date.now();
+      const step = (notes.length % 8) * 26;
       const note: Note = {
         id: crypto.randomUUID(),
+        title: "",
         content: "",
         color: DEFAULT_COLOR,
-        x: 160 + step,
+        done: false,
+        pinned: false,
+        x: 180 + step,
         y: 140 + step,
-        width: 280,
-        height: 280,
+        width: 320,
+        height: 330,
+        createdAt: now,
+        updatedAt: now,
       };
       notes.push(note);
       writeNotes(notes);
       openNoteWindow(note);
-      return note.id;
+      return note;
     }
 
-    case "get_note":
-      return notes.find((note) => note.id === args.id) ?? null;
+    case "open_note": {
+      const note = find(args.id);
+      if (note) openNoteWindow(note);
+      return null;
+    }
 
-    case "list_notes":
-      return notes;
+    case "save_note": {
+      const note = find(args.id);
+      if (!note) return 0;
+      note.title = args.title;
+      note.content = args.content;
+      note.updatedAt = Date.now();
+      writeNotes(notes);
+      return note.updatedAt;
+    }
 
-    case "update_note": {
-      const note = notes.find((n) => n.id === args.id);
+    case "set_note_color": {
+      const note = find(args.id);
       if (note) {
-        note.content = args.content;
+        note.color = args.color;
+        note.updatedAt = Date.now();
         writeNotes(notes);
       }
       return null;
     }
 
-    case "update_note_color": {
-      const note = notes.find((n) => n.id === args.id);
+    case "set_note_done": {
+      const note = find(args.id);
       if (note) {
-        note.color = args.color;
+        note.done = args.done;
+        note.updatedAt = Date.now();
+        writeNotes(notes);
+      }
+      return null;
+    }
+
+    case "set_note_pinned": {
+      const note = find(args.id);
+      if (note) {
+        note.pinned = args.pinned;
         writeNotes(notes);
       }
       return null;
     }
 
     case "update_note_geometry": {
-      const note = notes.find((n) => n.id === args.id);
+      const note = find(args.id);
       if (note) {
         note.x = args.x;
         note.y = args.y;
@@ -135,11 +218,21 @@ function handleCommand(cmd: string, args: Record<string, any>): unknown {
       return null;
     }
 
-    case "close_note": {
+    case "close_note_window":
+      window.close();
+      return null;
+
+    case "delete_note": {
       writeNotes(notes.filter((note) => note.id !== args.id));
       window.close();
       return null;
     }
+
+    // No window to resize in a browser tab — the rail is laid out against the
+    // viewport edge instead.
+    case "set_rail_expanded":
+    case "show_rail":
+      return null;
 
     /* --- event plugin --- */
 
@@ -224,5 +317,6 @@ window.addEventListener("resize", () => {
 
 console.info(
   `[dev-mock] Tauri runtime stubbed — window label "${label}". ` +
-    `Not the real app: no transparency, always-on-top, tray, or hotkey.`,
+    `Not the real app: no transparency, always-on-top, tray, hotkey, or ` +
+    `hover-driven rail resize.`,
 );

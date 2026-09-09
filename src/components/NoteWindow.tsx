@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import ColorPicker from "./ColorPicker";
-import { Note, noteColor } from "../types";
+import { Note, noteColor, relativeTime } from "../types";
 
 const SAVE_DEBOUNCE_MS = 400;
 
@@ -12,26 +12,30 @@ interface Props {
 
 function NoteWindow({ noteId }: Props) {
   const [note, setNote] = useState<Note | null>(null);
+  const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
+  const [savedAt, setSavedAt] = useState(0);
+  const [savedLabel, setSavedLabel] = useState("now");
 
-  const contentTimer = useRef<number | null>(null);
+  const saveTimer = useRef<number | null>(null);
   const geometryTimer = useRef<number | null>(null);
-  const pendingContent = useRef<string | null>(null);
+  const pending = useRef<{ title: string; content: string } | null>(null);
   const loaded = useRef(false);
 
-  const flushContent = useCallback(async () => {
-    if (contentTimer.current !== null) {
-      window.clearTimeout(contentTimer.current);
-      contentTimer.current = null;
+  const flush = useCallback(async () => {
+    if (saveTimer.current !== null) {
+      window.clearTimeout(saveTimer.current);
+      saveTimer.current = null;
     }
-    if (pendingContent.current === null) return;
+    if (!pending.current) return;
 
-    const value = pendingContent.current;
-    pendingContent.current = null;
+    const draft = pending.current;
+    pending.current = null;
     try {
-      await invoke("update_note", { id: noteId, content: value });
+      const at = await invoke<number>("save_note", { id: noteId, ...draft });
+      setSavedAt(at);
     } catch (err) {
-      console.error("update_note failed", err);
+      console.error("save_note failed", err);
     }
   }, [noteId]);
 
@@ -47,7 +51,9 @@ function NoteWindow({ noteId }: Props) {
           return;
         }
         setNote(found);
+        setTitle(found.title);
         setContent(found.content);
+        setSavedAt(found.updatedAt);
         loaded.current = true;
       })
       .catch((err) => console.error("get_note failed", err));
@@ -56,6 +62,13 @@ function NoteWindow({ noteId }: Props) {
       cancelled = true;
     };
   }, [noteId]);
+
+  // "Saved · now" has to keep ageing while the window sits open.
+  useEffect(() => {
+    setSavedLabel(relativeTime(savedAt));
+    const timer = window.setInterval(() => setSavedLabel(relativeTime(savedAt)), 20_000);
+    return () => window.clearInterval(timer);
+  }, [savedAt]);
 
   // Persist position/size after the user finishes moving or resizing.
   useEffect(() => {
@@ -116,83 +129,157 @@ function NoteWindow({ noteId }: Props) {
 
   // Don't lose the tail of a sentence when the window loses focus or closes.
   useEffect(() => {
-    const onBlur = () => void flushContent();
+    const onBlur = () => void flush();
     window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("blur", onBlur);
-      void flushContent();
+      void flush();
     };
-  }, [flushContent]);
+  }, [flush]);
 
-  const handleChange = (value: string) => {
-    setContent(value);
-    pendingContent.current = value;
+  const queueSave = (nextTitle: string, nextContent: string) => {
+    pending.current = { title: nextTitle, content: nextContent };
 
-    if (contentTimer.current !== null) {
-      window.clearTimeout(contentTimer.current);
-    }
-    contentTimer.current = window.setTimeout(() => {
-      contentTimer.current = null;
-      void flushContent();
+    if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(() => {
+      saveTimer.current = null;
+      void flush();
     }, SAVE_DEBOUNCE_MS);
   };
 
-  const handleColorChange = async (color: string) => {
+  const handleTitle = (value: string) => {
+    setTitle(value);
+    queueSave(value, content);
+  };
+
+  const handleContent = (value: string) => {
+    setContent(value);
+    queueSave(title, value);
+  };
+
+  const handleColor = async (color: string) => {
     setNote((current) => (current ? { ...current, color } : current));
     try {
-      await invoke("update_note_color", { id: noteId, color });
+      await invoke("set_note_color", { id: noteId, color });
     } catch (err) {
-      console.error("update_note_color failed", err);
+      console.error("set_note_color failed", err);
     }
   };
 
-  const handleClose = async () => {
-    // Deleting is intentional: closing a note removes it from the store.
-    if (contentTimer.current !== null) {
-      window.clearTimeout(contentTimer.current);
-      contentTimer.current = null;
-    }
-    pendingContent.current = null;
+  const handlePin = async () => {
+    if (!note) return;
+    const pinned = !note.pinned;
+    setNote({ ...note, pinned });
     try {
-      await invoke("close_note", { id: noteId });
+      await invoke("set_note_pinned", { id: noteId, pinned });
     } catch (err) {
-      console.error("close_note failed", err);
+      console.error("set_note_pinned failed", err);
+    }
+  };
+
+  const handleComplete = async () => {
+    if (!note) return;
+    await flush();
+    try {
+      await invoke("set_note_done", { id: noteId, done: !note.done });
+      await invoke("close_note_window", { id: noteId });
+    } catch (err) {
+      console.error("set_note_done failed", err);
+    }
+  };
+
+  // Closing keeps the note — it stays in the rail. Only Delete removes it.
+  const handleClose = async () => {
+    await flush();
+    try {
+      await invoke("close_note_window", { id: noteId });
+    } catch (err) {
+      console.error("close_note_window failed", err);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (saveTimer.current !== null) {
+      window.clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+    pending.current = null;
+    try {
+      await invoke("delete_note", { id: noteId });
+    } catch (err) {
+      console.error("delete_note failed", err);
     }
   };
 
   if (!note) {
-    return <div className="note note--loading" data-tauri-drag-region />;
+    return <div className="card card--loading" data-tauri-drag-region />;
   }
 
   const colors = noteColor(note.color);
 
   return (
-    <div className="note" style={{ background: colors.value }}>
-      <div
-        className="note__bar"
-        data-tauri-drag-region
-        style={{ background: colors.header }}
-      >
-        <ColorPicker value={note.color} onChange={handleColorChange} />
+    <div
+      className="card"
+      style={{ background: colors.value, borderColor: colors.edge }}
+    >
+      <header className="card__head" data-tauri-drag-region>
+        <span className="card__grip" data-tauri-drag-region aria-hidden>
+          <i />
+          <i />
+        </span>
+
+        <input
+          className="card__title"
+          value={title}
+          onChange={(event) => handleTitle(event.target.value)}
+          placeholder="Untitled note"
+          spellCheck={false}
+        />
+
+        <span className="card__saved">Saved · {savedLabel}</span>
+
         <button
           type="button"
-          className="note__close"
-          onClick={handleClose}
-          title="Hapus catatan"
-          aria-label="Hapus catatan"
+          className="card__pin"
+          data-on={note.pinned ? "true" : "false"}
+          onClick={() => void handlePin()}
+          title={note.pinned ? "Lepas pin" : "Selalu di atas"}
+          aria-label="Selalu di atas"
         >
-          ×
+          ✦
         </button>
-      </div>
+      </header>
+
+      <div className="card__rule" style={{ background: colors.edge }} />
 
       <textarea
-        className="note__text"
+        className="card__body"
         value={content}
-        onChange={(event) => handleChange(event.target.value)}
+        onChange={(event) => handleContent(event.target.value)}
         placeholder="Tulis sesuatu…"
         spellCheck={false}
         autoFocus
       />
+
+      <footer className="card__foot">
+        <ColorPicker value={note.color} onChange={handleColor} />
+
+        <div className="card__actions">
+          <button
+            type="button"
+            className="act act--danger"
+            onClick={() => void handleDelete()}
+          >
+            Delete
+          </button>
+          <button type="button" className="act" onClick={() => void handleComplete()}>
+            {note.done ? "Mark active" : "Mark complete"}
+          </button>
+          <button type="button" className="act" onClick={() => void handleClose()}>
+            Close
+          </button>
+        </div>
+      </footer>
     </div>
   );
 }

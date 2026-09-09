@@ -5,6 +5,22 @@
   line-height: 1.5;
   color: #2c2c2c;
   -webkit-font-smoothing: antialiased;
+
+  /* Rail geometry. The window is only ever as wide as it needs to be, so
+     these have to add up to no more than RAIL_EXPANDED_WIDTH (430px):
+     strip + gap + peek + shadow room. */
+  --strip-idle: 14px;
+  --strip-open: 44px;
+  --peek-width: 320px;
+  --peek-gap: 10px;
+  --tab-height: 92px;
+  /* How far each tab tucks under the one below it. */
+  --tab-overlap: 20px;
+  /* How much further left each tab juts out than the one above it. */
+  --stair-step: 9px;
+  /* Deepest step in use, set per-render by Rail.tsx. */
+  --stack-depth: 0;
+  --ease: cubic-bezier(0.22, 0.68, 0.35, 1);
 }
 
 * {
@@ -20,76 +36,385 @@ body,
 }
 
 body {
-  /* Note windows are transparent; each view paints its own background. */
+  /* Every window is transparent; each view paints its own surface. */
   background: transparent;
   overflow: hidden;
 }
 
-/* ---------------------------------------------------------------- note */
+button {
+  font: inherit;
+  color: inherit;
+}
 
-.note {
+/* =================================================================== rail */
+
+.rail-shell {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 100%;
+  background: transparent;
+}
+
+/* Wraps the tab strip AND the peek card, so hovering the card still counts
+   as being on the dock and the rail stays open. */
+.dock {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  /* Pinned to the strip width so the tabs keep hugging the screen edge no
+     matter how wide the "+" button below them is. */
+  width: var(--strip-idle);
+  padding: 4px 0;
+  transition: width 0.18s var(--ease);
+}
+
+.rail-shell[data-open="true"] .dock {
+  width: calc(var(--strip-open) + var(--stack-depth) * var(--stair-step));
+}
+
+/* The tabs overlap into a stack: each one tucks under the tab below it, and
+   normal paint order puts the lower tab in front. */
+.dock__tabs {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0;
+}
+
+.tab + .tab {
+  margin-top: calc(var(--tab-overlap) * -1);
+}
+
+/* A tab's top and bottom can both end up under a neighbour — the bottom
+   always, the top whenever the tab above is hovered and lifts forward. Padding
+   both edges keeps every label inside the band that always stays visible. */
+.tab {
+  padding: var(--tab-overlap) 0;
+}
+
+.tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--strip-idle);
+  height: var(--tab-height);
+  border: none;
+  border-radius: 10px 0 0 10px;
+  /* Hairline along the top edge separates one sheet from the next. */
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6),
+    -3px 2px 10px rgba(0, 0, 0, 0.18);
+  cursor: pointer;
+  overflow: hidden;
+  transition: width 0.18s var(--ease), transform 0.18s var(--ease);
+}
+
+/* Pull the hovered sheet clear of the ones stacked on top of it. */
+.tab:hover,
+.tab[data-active="true"] {
+  z-index: 3;
+}
+
+/* Stand-in tab shown while there are no notes yet. */
+/* Nothing overlaps the stand-in tab, so it gets its full height for the label. */
+.tab--new {
+  background: rgba(255, 255, 255, 0.9);
+  height: 92px;
+  padding: 8px 0;
+}
+
+.tab--new .tab__label {
+  color: rgba(0, 0, 0, 0.5);
+  max-height: 76px;
+}
+
+.rail-shell[data-open="true"] .tab {
+  width: calc(var(--strip-open) + var(--i, 0) * var(--stair-step));
+}
+
+/* The hovered tab pops out by growing one more step to the left; sliding it
+   sideways instead would peel its right edge off the screen edge. */
+.rail-shell[data-open="true"] .tab[data-active="true"] {
+  width: calc(var(--strip-open) + var(--i, 0) * var(--stair-step) + 8px);
+}
+
+.tab__label {
+  /* Reads top-to-bottom down the strip, like a book spine. */
+  writing-mode: vertical-rl;
+  /* Only the part of a tab that is not tucked under the next one can show
+     text, so the label is capped to the visible strip. */
+  max-height: calc(var(--tab-height) - var(--tab-overlap) * 2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: rgba(0, 0, 0, 0.62);
+  opacity: 0;
+  transition: opacity 0.14s var(--ease);
+  pointer-events: none;
+}
+
+.rail-shell[data-open="true"] .tab__label {
+  opacity: 1;
+}
+
+.tab[data-done="true"] {
+  filter: saturate(0.45);
+}
+
+.tab[data-done="true"] .tab__label {
+  text-decoration: line-through;
+  color: rgba(0, 0, 0, 0.4);
+}
+
+.dock__add {
+  width: 28px;
+  height: 28px;
+  margin-right: 6px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.86);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+  color: #4a4a4f;
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transform: translateX(14px);
+  transition: opacity 0.16s var(--ease), transform 0.16s var(--ease);
+  pointer-events: none;
+}
+
+.rail-shell[data-open="true"] .dock__add {
+  opacity: 1;
+  transform: translateX(0);
+  pointer-events: auto;
+}
+
+.dock__add:hover {
+  background: #fff;
+  color: #1f1f24;
+}
+
+/* ------------------------------------------------------------- peek card */
+
+.peek {
+  position: absolute;
+  right: calc(100% + var(--peek-gap));
+  width: var(--peek-width);
+  min-height: var(--tab-height);
+  padding: 14px 16px 16px 22px;
+  border: 1px solid;
+  border-radius: 14px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.22);
+  cursor: pointer;
+  /* Ruled margin, the way a real notepad sheet is printed. */
+  background-image: linear-gradient(
+    to right,
+    transparent 13px,
+    rgba(0, 0, 0, 0.14) 13px,
+    rgba(0, 0, 0, 0.14) 14px,
+    transparent 14px
+  );
+  animation: peek-in 0.16s var(--ease);
+}
+
+@keyframes peek-in {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.peek__title {
+  margin: 0 0 6px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.peek__title[data-done="true"] {
+  text-decoration: line-through;
+  opacity: 0.55;
+}
+
+.peek__body {
+  /* Three lines is a preview; the full text lives in the note window. */
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  color: rgba(0, 0, 0, 0.66);
+}
+
+/* ============================================================== note card */
+
+.card {
   display: flex;
   flex-direction: column;
   height: 100%;
-  border-radius: 10px;
+  border: 1px solid;
+  border-radius: 14px;
   overflow: hidden;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.26);
 }
 
-.note--loading {
+.card--loading {
   background: transparent;
+  border-color: transparent;
   box-shadow: none;
 }
 
-.note__bar {
+.card__head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
   flex: 0 0 auto;
-  height: 28px;
-  padding: 0 6px;
-  cursor: grab;
+  height: 34px;
+  padding: 0 10px;
   user-select: none;
 }
 
-.note__bar:active {
+.card__grip {
+  display: flex;
+  gap: 5px;
+  cursor: grab;
+}
+
+.card__grip:active {
   cursor: grabbing;
 }
 
-.note__close {
+.card__grip i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.22);
+}
+
+.card__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+}
+
+.card__title::placeholder {
+  color: rgba(0, 0, 0, 0.35);
+}
+
+.card__saved {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: rgba(0, 0, 0, 0.42);
+  white-space: nowrap;
+}
+
+.card__pin {
+  flex: 0 0 auto;
   width: 20px;
   height: 20px;
   padding: 0;
   border: none;
   border-radius: 50%;
-  background: rgba(0, 0, 0, 0.08);
-  color: #444;
-  font-size: 15px;
+  background: transparent;
+  color: rgba(0, 0, 0, 0.35);
+  font-size: 12px;
   line-height: 1;
   cursor: pointer;
 }
 
-.note__close:hover {
-  background: #e5534b;
-  color: #fff;
+.card__pin:hover,
+.card__pin[data-on="true"] {
+  background: rgba(0, 0, 0, 0.08);
+  color: rgba(0, 0, 0, 0.75);
 }
 
-.note__text {
+.card__rule {
+  flex: 0 0 auto;
+  height: 1px;
+  margin: 0 10px;
+  opacity: 0.7;
+}
+
+.card__body {
   flex: 1 1 auto;
   width: 100%;
-  padding: 10px 12px 14px;
+  padding: 10px 14px 12px;
   border: none;
   outline: none;
   resize: none;
   background: transparent;
   color: inherit;
   font: inherit;
-  line-height: 1.55;
+  line-height: 1.6;
 }
 
-.note__text::placeholder {
+.card__body::placeholder {
   color: rgba(0, 0, 0, 0.3);
+}
+
+.card__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  /* Wraps to a second row rather than overflowing once the user drags the
+     window down towards its 240px minimum width. */
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  flex: 0 0 auto;
+  padding: 8px 10px 10px;
+}
+
+.card__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: 1 1 auto;
+  gap: 5px;
+}
+
+.act {
+  padding: 4px 8px;
+  border: 1px solid rgba(0, 0, 0, 0.14);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.5);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.act:hover {
+  background: rgba(255, 255, 255, 0.9);
+}
+
+.act--danger {
+  border-color: transparent;
+  background: transparent;
+  color: #c0392b;
+}
+
+.act--danger:hover {
+  background: rgba(192, 57, 43, 0.12);
 }
 
 /* ------------------------------------------------------------ swatches */
@@ -97,109 +422,27 @@ body {
 .swatches {
   display: flex;
   align-items: center;
-  gap: 4px;
+  flex: 0 0 auto;
+  gap: 5px;
 }
 
 .swatch {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
   padding: 0;
   border: 1px solid rgba(0, 0, 0, 0.18);
   border-radius: 50%;
   cursor: pointer;
+  transition: transform 0.12s var(--ease);
 }
 
 .swatch:hover {
-  transform: scale(1.15);
+  transform: scale(1.18);
 }
 
+/* Ring around the swatch, not inside it — an inset ring would swallow the
+   colour on a circle this small. */
 .swatch--active {
-  border-color: rgba(0, 0, 0, 0.6);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.8) inset;
-}
-
-/* ------------------------------------------------------------- manager */
-
-.manager {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  height: 100%;
-  padding: 20px;
-  background: #fafafa;
-  text-align: center;
-}
-
-.manager__title {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 600;
-}
-
-.manager__count {
-  margin: 0;
-  color: #666;
-}
-
-.manager__count strong {
-  font-size: 22px;
-  color: #2c2c2c;
-}
-
-.manager__add {
-  padding: 9px 18px;
-  border: none;
-  border-radius: 8px;
-  background: #2c2c2c;
-  color: #fff;
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.manager__add:hover:not(:disabled) {
-  background: #444;
-}
-
-.manager__add:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-
-.manager__error {
-  margin: 0;
-  color: #c0392b;
-  font-size: 12px;
-}
-
-.manager__hint {
-  margin: 0;
-  color: #999;
-  font-size: 12px;
-}
-
-@media (prefers-color-scheme: dark) {
-  .manager {
-    background: #1f1f1f;
-  }
-
-  .manager__title,
-  .manager__count strong {
-    color: #f0f0f0;
-  }
-
-  .manager__count {
-    color: #b0b0b0;
-  }
-
-  .manager__add {
-    background: #f0f0f0;
-    color: #1f1f1f;
-  }
-
-  .manager__add:hover:not(:disabled) {
-    background: #fff;
-  }
+  border-color: rgba(0, 0, 0, 0.55);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.9);
 }
