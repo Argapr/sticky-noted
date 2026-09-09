@@ -273,10 +273,24 @@ button {
   box-shadow: 0 14px 40px rgba(0, 0, 0, 0.26);
 }
 
+/* Painted like a real sheet rather than left transparent: the window has no
+   decorations, so an unpainted card is an invisible window. */
 .card--loading {
-  background: transparent;
-  border-color: transparent;
-  box-shadow: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #feefa8;
+  border-color: #e4cb74;
+}
+
+.card__error {
+  margin: 0;
+  padding: 0 18px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: rgba(0, 0, 0, 0.72);
+  text-align: center;
+  overflow-wrap: anywhere;
 }
 
 .card__head {

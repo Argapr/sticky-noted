@@ -20,8 +20,15 @@
  * the global hotkey, real window drag/resize, and — most visibly — the rail
  * window growing and shrinking on hover. In the browser the rail simply sits
  * against the right edge of the viewport at full width.
+ *
+ * Because of that last point the collapsed 14px strip ends up marooned in a
+ * full-page void instead of filling its own sliver of a window, so this file
+ * also sets `data-dev-preview` on <html>; dev-preview.css hangs a wider hover
+ * lane and a "hover here" hint off it. Preview scaffolding, same as everything
+ * else here — see the bottom of this file.
  */
 
+import "./dev-preview.css";
 import type { Note } from "./types";
 
 const STORAGE_KEY = "sticky-notes-dev-mock";
@@ -320,3 +327,8 @@ console.info(
     `Not the real app: no transparency, always-on-top, tray, hotkey, or ` +
     `hover-driven rail resize.`,
 );
+
+// Flags the DOM for the browser-only preview affordances in App.css. In a real
+// Tauri window this file never loads, so the shipped styles are untouched.
+document.documentElement.dataset.devPreview =
+  label === "rail" ? "rail" : "note";

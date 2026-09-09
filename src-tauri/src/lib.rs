@@ -17,8 +17,9 @@ const NOTE_LABEL_PREFIX: &str = "note-";
 
 /// Rail window widths, logical pixels. Idle it is a sliver hugging the screen
 /// edge so the desktop underneath stays clickable; expanded it is wide enough
-/// for the tab strip plus the peek card. Must match `RAIL_IDLE_WIDTH` /
-/// `RAIL_EXPANDED_WIDTH` in `src/types.ts`.
+/// for the tab strip plus the peek card, and must stay in step with
+/// `--strip-idle` / `--peek-width` in `src/App.css`. Note that Windows will
+/// not CREATE a window narrower than SM_CXMIN (136px) — see `spawn_rail`.
 const RAIL_IDLE_WIDTH: f64 = 18.0;
 const RAIL_EXPANDED_WIDTH: f64 = 430.0;
 const RAIL_HEIGHT_RATIO: f64 = 0.72;
@@ -149,7 +150,7 @@ fn spawn_rail(app: &AppHandle) -> Result<(), String> {
 
     let bounds = rail_bounds(app);
 
-    WebviewWindowBuilder::new(app, RAIL_LABEL, WebviewUrl::App("index.html".into()))
+    let window = WebviewWindowBuilder::new(app, RAIL_LABEL, WebviewUrl::App("index.html".into()))
         .title("Sticky Notes")
         .inner_size(RAIL_IDLE_WIDTH, bounds.height)
         .position(bounds.right - RAIL_IDLE_WIDTH, bounds.y)
@@ -164,6 +165,16 @@ fn spawn_rail(app: &AppHandle) -> Result<(), String> {
         .focused(false)
         .accept_first_mouse(true)
         .build()
+        .map_err(|e| e.to_string())?;
+
+    // Windows clamps a new window's width to SM_CXMIN (136px on a default
+    // setup), so the `inner_size` above silently lands at ~132 instead of 18.
+    // The strip is laid out against the window's right edge, so those extra
+    // ~114px push it clean off the screen and the rail renders nothing at all.
+    // A resize AFTER creation is not clamped, so ask a second time; the
+    // top-left corner is preserved, which is already the idle position.
+    window
+        .set_size(LogicalSize::new(RAIL_IDLE_WIDTH, bounds.height))
         .map_err(|e| e.to_string())?;
 
     Ok(())
@@ -197,11 +208,40 @@ fn set_rail_expanded(app: AppHandle, expanded: bool) -> Result<(), String> {
 
 #[tauri::command]
 fn show_rail(app: AppHandle) -> Result<(), String> {
-    spawn_rail(&app)?;
-    if let Some(window) = app.get_webview_window(RAIL_LABEL) {
-        window.show().map_err(|e| e.to_string())?;
-    }
+    build_off_thread(&app, "show_rail", |app| {
+        spawn_rail(app)?;
+        if let Some(window) = app.get_webview_window(RAIL_LABEL) {
+            window.show().map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    });
     Ok(())
+}
+
+/* ----------------------------------------------------- off-thread building */
+
+/// Runs a window-creating closure off the main thread.
+///
+/// Tauri executes synchronous commands, tray menu handlers and global-shortcut
+/// handlers on the main thread, and `WebviewWindowBuilder::new` documents that
+/// on Windows `build()` deadlocks there. The failure is quiet and easy to
+/// misread: the window itself appears, but its WebView2 child stays 0x0 and
+/// hidden, so an undecorated transparent note window renders nothing at all
+/// and looks exactly like a click that did nothing.
+///
+/// Every call site goes through here except the `setup` hook, which runs before
+/// the event loop starts and is the one place building directly is safe.
+/// Errors can no longer reach the caller, so they are logged instead.
+fn build_off_thread<F>(app: &AppHandle, what: &'static str, build: F)
+where
+    F: FnOnce(&AppHandle) -> Result<(), String> + Send + 'static,
+{
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(err) = build(&app) {
+            eprintln!("{what} failed: {err}");
+        }
+    });
 }
 
 /* ------------------------------------------------------------ note window */
@@ -279,7 +319,11 @@ fn create_note(app: AppHandle) -> Result<Note, String> {
 
     notes.push(note.clone());
     save_notes(&app, &notes)?;
-    spawn_note_window(&app, &note)?;
+
+    let spawned = note.clone();
+    build_off_thread(&app, "spawn_note_window", move |app| {
+        spawn_note_window(app, &spawned)
+    });
 
     Ok(note)
 }
@@ -288,11 +332,15 @@ fn create_note(app: AppHandle) -> Result<Note, String> {
 fn open_note(app: AppHandle, id: String) -> Result<(), String> {
     let notes = load_notes(&app)?;
     let note = notes
-        .iter()
+        .into_iter()
         .find(|note| note.id == id)
         .ok_or_else(|| format!("note {} not found", id))?;
 
-    spawn_note_window(&app, note)
+    build_off_thread(&app, "spawn_note_window", move |app| {
+        spawn_note_window(app, &note)
+    });
+
+    Ok(())
 }
 
 #[tauri::command]

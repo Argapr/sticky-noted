@@ -1,0 +1,55 @@
+/**
+ * Browser-preview affordances — the stylesheet half of src/dev-mock.ts.
+ *
+ * Imported BY that file rather than by App.tsx, so it rides the same
+ * `import.meta.env.DEV` dynamic import and Vite drops it from `npm run build`
+ * along with the mock. Living in App.css it would ship as dead rules instead:
+ * `import.meta.env.DEV` only tree-shakes JS, never a stylesheet App.tsx
+ * imports unconditionally.
+ */
+
+/* ================================================== browser-preview only */
+
+/* `data-dev-preview` is set by src/dev-mock.ts, which loads only in a plain
+   browser (`npm run dev` with no Tauri around). In the real app the collapsed
+   rail window IS 14px wide, so the strip fills the whole window and cannot be
+   missed; in a browser tab that same 14px sits at the edge of a full-page void
+   and is almost unhittable — which reads as "the page is blank and nothing
+   works". These rules only enlarge the hit target and point at it. The rail's
+   own appearance is untouched, and none of this ships. */
+
+[data-dev-preview="rail"] .rail-shell {
+  position: relative;
+}
+
+/* Invisible approach lane to the left of the strip, so the pointer opens the
+   rail before it has to land on the 14px edge. Stops at the dock's left edge
+   so it never covers the tabs or the "+" button, and the peek card — a later
+   sibling — paints over the part they share, keeping its own hover and click. */
+[data-dev-preview="rail"] .dock::before {
+  content: "";
+  position: absolute;
+  top: -16px;
+  right: 100%;
+  bottom: -16px;
+  left: -52px;
+}
+
+[data-dev-preview="rail"] .rail-shell::after {
+  content: "arahkan kursor ke sini →";
+  position: absolute;
+  top: 50%;
+  right: 30px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 11px;
+  transform: translateY(-50%);
+  transition: opacity 0.16s var(--ease);
+  pointer-events: none;
+}
+
+[data-dev-preview="rail"] .rail-shell[data-open="true"]::after {
+  opacity: 0;
+}

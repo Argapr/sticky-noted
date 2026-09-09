@@ -16,6 +16,7 @@ function NoteWindow({ noteId }: Props) {
   const [content, setContent] = useState("");
   const [savedAt, setSavedAt] = useState(0);
   const [savedLabel, setSavedLabel] = useState("now");
+  const [error, setError] = useState<string | null>(null);
 
   const saveTimer = useRef<number | null>(null);
   const geometryTimer = useRef<number | null>(null);
@@ -56,7 +57,13 @@ function NoteWindow({ noteId }: Props) {
         setSavedAt(found.updatedAt);
         loaded.current = true;
       })
-      .catch((err) => console.error("get_note failed", err));
+      .catch((err) => {
+        console.error("get_note failed", err);
+        // A note window is transparent and undecorated, so a silent failure
+        // here leaves an invisible rectangle on screen — which reads as "the
+        // whole app is broken" rather than "this one note would not load".
+        if (!cancelled) setError(String(err));
+      });
 
     return () => {
       cancelled = true;
@@ -212,7 +219,11 @@ function NoteWindow({ noteId }: Props) {
   };
 
   if (!note) {
-    return <div className="card card--loading" data-tauri-drag-region />;
+    return (
+      <div className="card card--loading" data-tauri-drag-region>
+        {error && <p className="card__error">Gagal memuat catatan: {error}</p>}
+      </div>
+    );
   }
 
   const colors = noteColor(note.color);
